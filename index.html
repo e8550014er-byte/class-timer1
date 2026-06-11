@@ -1,0 +1,750 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>進階體感遊戲模組 (Advanced AR Game)</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- MediaPipe Libraries -->
+    <!-- Hands (手部) -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    <!-- Face Mesh (臉部) -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js" crossorigin="anonymous"></script>
+
+    <!-- Google Fonts -->
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;700;900&family=Varela+Round&display=swap" rel="stylesheet">
+
+    <style>
+        body {
+            font-family: 'Varela Round', 'Noto Sans TC', sans-serif;
+            background-color: #0f172a;
+            overflow: hidden;
+            touch-action: none;
+            user-select: none;
+        }
+
+        /* 玻璃擬態 UI */
+        .glass-panel {
+            background: rgba(17, 25, 40, 0.75);
+            backdrop-filter: blur(16px) saturate(180%);
+            -webkit-backdrop-filter: blur(16px) saturate(180%);
+            border: 1px solid rgba(255, 255, 255, 0.125);
+            box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.37);
+        }
+
+        /* 隱藏捲軸 */
+        .scrollbar-hide::-webkit-scrollbar { display: none; }
+        .scrollbar-hide { -ms-overflow-style: none; scrollbar-width: none; }
+
+        /* 畫布設置 */
+        #input_video { display: none; }
+        canvas {
+            position: absolute;
+            top: 0; left: 0;
+            width: 100%; height: 100%;
+            z-index: 1;
+        }
+
+        #ui_layer {
+            position: absolute;
+            top: 0; left: 0;
+            width: 100%; height: 100%;
+            z-index: 10;
+            pointer-events: none;
+        }
+        .interactive { pointer-events: auto; }
+
+        /* 動畫效果 */
+        @keyframes pulse-glow {
+            0%, 100% { box-shadow: 0 0 15px rgba(59, 130, 246, 0.5); }
+            50% { box-shadow: 0 0 25px rgba(59, 130, 246, 0.8); }
+        }
+        .animate-pulse-glow { animation: pulse-glow 2s infinite; }
+    </style>
+</head>
+<body class="text-white bg-slate-900">
+
+    <video id="input_video" playsinline></video>
+    <canvas id="output_canvas"></canvas>
+
+    <div id="ui_layer" class="flex flex-col justify-between p-4">
+        
+        <!-- HUD -->
+        <div id="hud" class="flex justify-between items-start hidden w-full">
+            <div class="glass-panel rounded-2xl p-4 flex flex-col gap-1 w-36 border-l-4 border-yellow-400">
+                <div class="text-xs text-gray-400 font-bold tracking-wider">TIME REMAINING</div>
+                <div id="timer_display" class="text-4xl font-black font-mono text-white drop-shadow-lg">00:00</div>
+            </div>
+            
+            <div class="glass-panel rounded-2xl p-4 flex flex-col gap-1 text-right w-36 border-r-4 border-green-400">
+                <div class="text-xs text-gray-400 font-bold tracking-wider">SCORE</div>
+                <div id="score_display" class="text-4xl font-black text-green-300 drop-shadow-lg">0</div>
+            </div>
+        </div>
+
+        <!-- 主選單 -->
+        <div id="menu_screen" class="absolute inset-0 flex items-center justify-center bg-slate-900/90 backdrop-blur-md interactive z-50 overflow-y-auto py-10 transition-opacity duration-500">
+            <div class="glass-panel p-6 md:p-8 rounded-3xl max-w-2xl w-full shadow-2xl relative overflow-hidden my-auto mx-4">
+                <!-- 背景裝飾 -->
+                <div class="absolute -top-20 -right-20 w-60 h-60 bg-blue-500 rounded-full mix-blend-screen filter blur-3xl opacity-20 animate-pulse"></div>
+                <div class="absolute -bottom-20 -left-20 w-60 h-60 bg-purple-500 rounded-full mix-blend-screen filter blur-3xl opacity-20 animate-pulse" style="animation-delay: 1s;"></div>
+
+                <div class="relative z-10">
+                    <h1 class="text-4xl md:text-5xl font-black mb-2 text-center tracking-tighter text-transparent bg-clip-text bg-gradient-to-br from-white via-blue-100 to-blue-300 drop-shadow-sm">
+                        AR 體感互動
+                    </h1>
+                    <p class="text-center text-blue-300 mb-8 text-sm font-bold tracking-widest uppercase">Motion Sensing Game Module</p>
+
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-6 mb-8">
+                        <!-- 設定區域 (左側) -->
+                        <div class="space-y-5">
+                            <!-- 互動方式 -->
+                            <div class="bg-slate-800/50 rounded-xl p-4 border border-slate-700">
+                                <label class="flex items-center text-sm text-green-200 mb-3 font-bold">
+                                    <span class="mr-2">🎮</span> 互動方式
+                                </label>
+                                <div class="grid grid-cols-2 gap-2">
+                                    <button onclick="setInteraction('finger')" class="btn-interaction bg-green-600 text-white rounded py-2 text-xs transition shadow-[0_0_10px_rgba(34,197,94,0.5)]" data-val="finger">👆 食指操作</button>
+                                    <button onclick="setInteraction('face')" class="btn-interaction bg-slate-700 hover:bg-slate-600 rounded py-2 text-xs transition" data-val="face">😊 臉部操作</button>
+                                </div>
+                            </div>
+
+                            <div class="bg-slate-800/50 rounded-xl p-4 border border-slate-700">
+                                <label class="flex items-center text-sm text-blue-200 mb-3 font-bold">
+                                    <span class="mr-2">⏱️</span> 遊戲時間
+                                </label>
+                                <div class="grid grid-cols-5 gap-2">
+                                    <button onclick="setSetting('time', 1)" class="btn-time bg-slate-700 hover:bg-slate-600 rounded py-2 text-xs transition" data-val="1">1m</button>
+                                    <button onclick="setSetting('time', 3)" class="btn-time bg-slate-700 hover:bg-slate-600 rounded py-2 text-xs transition" data-val="3">3m</button>
+                                    <button onclick="setSetting('time', 5)" class="btn-time bg-blue-600 text-white rounded py-2 text-xs transition shadow-[0_0_10px_rgba(37,99,235,0.5)]" data-val="5">5m</button>
+                                    <button onclick="setSetting('time', 8)" class="btn-time bg-slate-700 hover:bg-slate-600 rounded py-2 text-xs transition" data-val="8">8m</button>
+                                    <button onclick="setSetting('time', 10)" class="btn-time bg-slate-700 hover:bg-slate-600 rounded py-2 text-xs transition" data-val="10">10m</button>
+                                </div>
+                            </div>
+
+                            <div class="bg-slate-800/50 rounded-xl p-4 border border-slate-700">
+                                <label class="flex items-center text-sm text-purple-200 mb-3 font-bold">
+                                    <span class="mr-2">🚀</span> 掉落速度
+                                </label>
+                                <div class="grid grid-cols-3 gap-2">
+                                    <button onclick="setSetting('speed', 1)" class="btn-speed bg-slate-700 hover:bg-slate-600 rounded py-2 text-xs transition" data-val="1">慢遊</button>
+                                    <button onclick="setSetting('speed', 2)" class="btn-speed bg-purple-600 text-white rounded py-2 text-xs transition shadow-[0_0_10px_rgba(147,51,234,0.5)]" data-val="2">普通</button>
+                                    <button onclick="setSetting('speed', 4)" class="btn-speed bg-slate-700 hover:bg-slate-600 rounded py-2 text-xs transition" data-val="4">挑戰</button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- 內容區域 (右側) -->
+                        <div class="space-y-5">
+                            <div class="bg-slate-800/50 rounded-xl p-4 border border-slate-700 h-full flex flex-col">
+                                <label class="flex items-center text-sm text-pink-200 mb-3 font-bold">
+                                    <span class="mr-2">📦</span> 掉落內容
+                                </label>
+                                
+                                <div class="flex bg-slate-900 rounded-lg p-1 mb-4">
+                                    <button onclick="setContentType('number')" id="tab_number" class="flex-1 py-1.5 rounded text-xs transition bg-pink-600 text-white shadow">數字</button>
+                                    <button onclick="setContentType('text')" id="tab_text" class="flex-1 py-1.5 rounded text-xs transition text-gray-400 hover:text-white">文字</button>
+                                    <button onclick="setContentType('image')" id="tab_image" class="flex-1 py-1.5 rounded text-xs transition text-gray-400 hover:text-white">圖片</button>
+                                </div>
+
+                                <div class="flex-1">
+                                    <!-- Number Panel -->
+                                    <div id="panel_number" class="content-panel h-full flex flex-col justify-center">
+                                        <select id="number_range" class="w-full bg-slate-700 border border-slate-600 rounded p-2 text-sm text-white focus:outline-none focus:border-pink-500 transition">
+                                            <option value="1-10">範圍：1 ~ 10</option>
+                                            <option value="1-50">範圍：1 ~ 50</option>
+                                            <option value="1-100">範圍：1 ~ 100</option>
+                                            <option value="99">九九乘法表 (隨機)</option>
+                                        </select>
+                                    </div>
+                                    <!-- Text Panel -->
+                                    <div id="panel_text" class="content-panel hidden">
+                                        <textarea id="custom_text_input" rows="3" class="w-full bg-slate-700 border border-slate-600 rounded p-2 text-sm focus:outline-none focus:border-pink-500 placeholder-slate-400" placeholder="輸入文字，用逗號分隔..."></textarea>
+                                    </div>
+                                    <!-- Image Panel -->
+                                    <div id="panel_image" class="content-panel hidden">
+                                        <label class="flex flex-col items-center justify-center w-full h-24 border-2 border-slate-600 border-dashed rounded-lg cursor-pointer hover:bg-slate-700 transition group">
+                                            <div class="flex flex-col items-center justify-center pt-2">
+                                                <p class="text-2xl group-hover:scale-110 transition">📂</p>
+                                                <p class="text-xs text-slate-400 mt-1" id="file_count">點擊上傳圖片</p>
+                                            </div>
+                                            <input id="image_input" type="file" class="hidden" multiple accept="image/*" onchange="handleImageUpload(this)" />
+                                        </label>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 啟動區 -->
+                    <div class="flex items-center justify-between mt-6 pt-6 border-t border-slate-700/50">
+                        <div id="camera_status" class="flex items-center text-xs text-yellow-400 font-mono">
+                             <div class="w-2 h-2 rounded-full bg-yellow-400 mr-2 animate-ping"></div>
+                             系統初始化中...
+                        </div>
+                        
+                        <button onclick="startGame()" id="start_btn" disabled 
+                            class="relative group px-10 py-3 rounded-xl overflow-hidden disabled:opacity-50 disabled:cursor-not-allowed transition-all shadow-[0_0_20px_rgba(37,99,235,0.3)]">
+                            <div class="absolute inset-0 bg-gradient-to-r from-blue-600 to-purple-600 transition-all group-hover:scale-105"></div>
+                            <span class="relative text-lg font-bold text-white flex items-center">
+                                <span class="mr-2">▶</span> 開始遊戲
+                            </span>
+                        </button>
+                    </div>
+                    <p class="text-center text-slate-500 text-[10px] mt-4">支援：食指操作 • 臉部操作 • 滑鼠 • 觸控螢幕</p>
+                </div>
+            </div>
+        </div>
+
+        <!-- 結算畫面 -->
+        <div id="gameover_screen" class="hidden absolute inset-0 flex items-center justify-center bg-black/90 backdrop-blur-xl interactive z-50">
+            <div class="text-center animate-bounce-in">
+                <div class="text-6xl mb-4">🏆</div>
+                <h2 class="text-5xl font-black text-transparent bg-clip-text bg-gradient-to-r from-yellow-300 to-orange-500 mb-2">TIME'S UP!</h2>
+                <div class="text-8xl font-black text-white mb-8 drop-shadow-[0_0_30px_rgba(255,255,255,0.3)]" id="final_score">0</div>
+                <button onclick="resetGame()" class="px-8 py-3 rounded-full bg-white text-black font-bold hover:scale-110 transition shadow-[0_0_20px_rgba(255,255,255,0.5)]">
+                    再來一局
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // --- 音效管理器 (含語音合成優化) ---
+        class SoundManager {
+            constructor() {
+                this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+                this.enabled = true;
+                // 初始化語音
+                this.initVoices();
+            }
+
+            initVoices() {
+                // 部分瀏覽器非同步載入語音
+                if ('speechSynthesis' in window) {
+                    window.speechSynthesis.onvoiceschanged = () => {
+                        console.log("Voices loaded");
+                    };
+                }
+            }
+
+            resume() { 
+                // 解鎖 AudioContext (iOS/Mobile 需要)
+                if (this.ctx.state === 'suspended') {
+                    this.ctx.resume().then(() => console.log("AudioContext resumed")); 
+                }
+            }
+
+            playPop(pitch = 1) {
+                if (!this.enabled) return;
+                const t = this.ctx.currentTime;
+                const osc = this.ctx.createOscillator();
+                const gain = this.ctx.createGain();
+                osc.type = 'sine';
+                const freq = 600 + (Math.random() * 200) + (pitch * 100);
+                osc.frequency.setValueAtTime(freq, t);
+                osc.frequency.exponentialRampToValueAtTime(100, t + 0.15);
+                gain.gain.setValueAtTime(0.5, t);
+                gain.gain.exponentialRampToValueAtTime(0.01, t + 0.15);
+                osc.connect(gain); gain.connect(this.ctx.destination);
+                osc.start(t); osc.stop(t + 0.15);
+            }
+
+            playGameStart() {
+                if (!this.enabled) return;
+                const t = this.ctx.currentTime;
+                const osc = this.ctx.createOscillator();
+                const gain = this.ctx.createGain();
+                osc.type = 'triangle';
+                osc.frequency.setValueAtTime(220, t);
+                osc.frequency.linearRampToValueAtTime(880, t + 0.5);
+                gain.gain.setValueAtTime(0, t);
+                gain.gain.linearRampToValueAtTime(0.5, t + 0.1);
+                gain.gain.linearRampToValueAtTime(0, t + 0.5);
+                osc.connect(gain); gain.connect(this.ctx.destination);
+                osc.start(t); osc.stop(t + 0.5);
+            }
+
+            playGameOver() {
+                if (!this.enabled) return;
+                const t = this.ctx.currentTime;
+                const osc = this.ctx.createOscillator();
+                const gain = this.ctx.createGain();
+                osc.type = 'sawtooth';
+                osc.frequency.setValueAtTime(440, t);
+                osc.frequency.exponentialRampToValueAtTime(110, t + 1.5);
+                gain.gain.setValueAtTime(0.5, t);
+                gain.gain.linearRampToValueAtTime(0, t + 1.5);
+                osc.connect(gain); gain.connect(this.ctx.destination);
+                osc.start(t); osc.stop(t + 1.5);
+            }
+
+            // 朗讀功能 (核心優化)
+            speak(text) {
+                if (!('speechSynthesis' in window)) return;
+                
+                // 1. 強制中斷目前的發音，確保新的點擊能立即發聲
+                window.speechSynthesis.cancel();
+
+                const u = new SpeechSynthesisUtterance(text);
+                u.lang = 'zh-TW'; 
+                u.rate = 1.2;
+                u.volume = 1.0; // 確保最大聲
+
+                // 2. 嘗試指定中文語音 (解決部分裝置預設語音問題)
+                const voices = window.speechSynthesis.getVoices();
+                // 優先找台灣，其次香港/中文
+                const zhVoice = voices.find(v => v.lang.includes('zh-TW')) || 
+                                voices.find(v => v.lang.includes('zh-HK')) || 
+                                voices.find(v => v.lang.includes('zh'));
+                if (zhVoice) u.voice = zhVoice;
+
+                window.speechSynthesis.speak(u);
+            }
+        }
+
+        // --- 粒子系統 ---
+        class Particle {
+            constructor(x, y, color) {
+                this.x = x; this.y = y; this.color = color;
+                const angle = Math.random() * Math.PI * 2;
+                const speed = Math.random() * 5 + 2;
+                this.vx = Math.cos(angle) * speed; this.vy = Math.sin(angle) * speed;
+                this.life = 1.0; this.decay = Math.random() * 0.03 + 0.02;
+                this.size = Math.random() * 4 + 2;
+            }
+            update() { this.x += this.vx; this.y += this.vy; this.vy += 0.2; this.life -= this.decay; }
+            draw(ctx) {
+                ctx.save(); ctx.globalAlpha = this.life; ctx.fillStyle = this.color;
+                ctx.beginPath(); ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+            }
+        }
+
+        // --- 核心變數 ---
+        const config = {
+            time: 5,
+            speed: 2,
+            interactionMode: 'finger', 
+            contentType: 'number',
+            numberRange: '1-10',
+            customTexts: [],
+            customImages: []
+        };
+
+        const state = {
+            isPlaying: false,
+            score: 0,
+            timeLeft: 0,
+            bubbles: [],
+            particles: [],
+            cursors: [],
+            lastSpawnTime: 0,
+            cameraReady: false,
+            spawnInterval: 1200,
+            dropSpeedBase: 3,
+            videoWidth: 1280,
+            videoHeight: 720
+        };
+
+        const audioManager = new SoundManager();
+
+        // --- DOM ---
+        const els = {
+            video: document.getElementById('input_video'),
+            canvas: document.getElementById('output_canvas'),
+            menu: document.getElementById('menu_screen'),
+            gameover: document.getElementById('gameover_screen'),
+            hud: document.getElementById('hud'),
+            timer: document.getElementById('timer_display'),
+            score: document.getElementById('score_display'),
+            startBtn: document.getElementById('start_btn'),
+            camStatus: document.getElementById('camera_status'),
+            fileCount: document.getElementById('file_count')
+        };
+        const ctx = els.canvas.getContext('2d');
+        let gameTimerInterval;
+
+        // --- MediaPipe 初始化 ---
+        const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+        hands.setOptions({ maxNumHands: 2, modelComplexity: 1, minDetectionConfidence: 0.7, minTrackingConfidence: 0.7 });
+        hands.onResults(onResults);
+
+        const faceMesh = new FaceMesh({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${file}`});
+        faceMesh.setOptions({ maxNumFaces: 1, refineLandmarks: true, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+        faceMesh.onResults(onResults);
+
+        const camera = new Camera(els.video, {
+            onFrame: async () => {
+                if (config.interactionMode === 'finger') {
+                    await hands.send({image: els.video});
+                } else {
+                    await faceMesh.send({image: els.video});
+                }
+            },
+            width: state.videoWidth,
+            height: state.videoHeight
+        });
+
+        camera.start().then(() => {
+            state.cameraReady = true;
+            updateCameraStatus(true);
+        }).catch(err => {
+            console.warn("Camera failed", err);
+            updateCameraStatus(false);
+            els.startBtn.disabled = false;
+        });
+
+        function updateCameraStatus(ready) {
+            if (ready) {
+                els.camStatus.innerHTML = '<div class="w-2 h-2 rounded-full bg-green-400 mr-2 shadow-[0_0_10px_#4ade80]"></div> 系統就緒';
+                els.camStatus.classList.replace('text-yellow-400', 'text-green-400');
+                els.startBtn.disabled = false;
+            } else {
+                els.camStatus.innerHTML = '<div class="w-2 h-2 rounded-full bg-blue-400 mr-2"></div> 僅使用觸控/滑鼠';
+                els.camStatus.classList.replace('text-yellow-400', 'text-blue-400');
+            }
+        }
+
+        // --- MediaPipe 結果處理 ---
+        function onResults(results) {
+            ctx.clearRect(0, 0, els.canvas.width, els.canvas.height);
+
+            ctx.save();
+            ctx.translate(els.canvas.width, 0);
+            ctx.scale(-1, 1);
+            if (results.image) {
+                ctx.drawImage(results.image, 0, 0, els.canvas.width, els.canvas.height);
+            }
+            ctx.restore();
+
+            drawGrid();
+
+            if (!state.isPlaying) return;
+
+            updateCursors(results);
+
+            if (Date.now() - state.lastSpawnTime > state.spawnInterval) {
+                spawnBubble();
+                state.lastSpawnTime = Date.now();
+            }
+
+            updateAndDrawBubbles();
+            updateAndDrawParticles();
+            drawCursors();
+        }
+
+        // --- 游標邏輯 ---
+        function updateCursors(results) {
+            const activeCursors = [];
+            if (config.interactionMode === 'finger' && results.multiHandLandmarks) {
+                for (const landmarks of results.multiHandLandmarks) {
+                    const tip = landmarks[8]; 
+                    const x = (1 - tip.x) * els.canvas.width; 
+                    const y = tip.y * els.canvas.height;
+                    activeCursors.push({ x, y, type: 'finger' });
+                }
+            }
+            if (config.interactionMode === 'face' && results.multiFaceLandmarks) {
+                for (const landmarks of results.multiFaceLandmarks) {
+                    const nose = landmarks[1]; 
+                    const x = (1 - nose.x) * els.canvas.width; 
+                    const y = nose.y * els.canvas.height;
+                    activeCursors.push({ x, y, type: 'face' });
+                }
+            }
+            if (mouseCursor.active) {
+                activeCursors.push({ x: mouseCursor.x, y: mouseCursor.y, type: 'mouse' });
+            }
+            activeCursors.forEach(cursor => checkCollision(cursor));
+            state.cursors = activeCursors;
+        }
+
+        function drawCursors() {
+            state.cursors.forEach(c => {
+                const isFace = c.type === 'face';
+                ctx.beginPath();
+                if (isFace) {
+                    const size = 20;
+                    ctx.moveTo(c.x - size, c.y); ctx.lineTo(c.x + size, c.y);
+                    ctx.moveTo(c.x, c.y - size); ctx.lineTo(c.x, c.y + size);
+                    ctx.strokeStyle = '#f43f5e'; ctx.lineWidth = 3; ctx.stroke();
+                    ctx.beginPath(); ctx.arc(c.x, c.y, 15, 0, Math.PI*2); ctx.strokeStyle = '#f43f5e'; ctx.stroke();
+                } else {
+                    ctx.arc(c.x, c.y, 10, 0, Math.PI*2); ctx.fillStyle = '#00f0ff'; ctx.fill();
+                    ctx.beginPath(); ctx.arc(c.x, c.y, 20, 0, Math.PI*2); ctx.strokeStyle = 'rgba(0, 240, 255, 0.5)'; ctx.lineWidth = 2; ctx.stroke();
+                }
+            });
+        }
+
+        function checkCollision(cursor) {
+            const hitRadius = cursor.type === 'face' ? 25 : 15;
+            for (let i = state.bubbles.length - 1; i >= 0; i--) {
+                const b = state.bubbles[i];
+                const dx = cursor.x - b.x;
+                const dy = cursor.y - b.y;
+                const dist = Math.sqrt(dx*dx + dy*dy);
+                if (dist < b.radius + hitRadius) {
+                    popBubble(b, i);
+                }
+            }
+        }
+
+        // --- 遊戲邏輯 ---
+        function startGame() {
+            if (!prepareContent()) return;
+            
+            // 關鍵：在使用者點擊按鈕的當下，解鎖音效並播放語音
+            audioManager.resume();
+            audioManager.playGameStart();
+            audioManager.speak("遊戲開始"); // 預熱 TTS
+
+            state.score = 0;
+            state.timeLeft = config.time * 60;
+            state.bubbles = [];
+            state.particles = [];
+            state.isPlaying = true;
+            state.dropSpeedBase = config.speed * 2 + 1; 
+            
+            els.menu.style.opacity = '0';
+            setTimeout(() => els.menu.classList.add('hidden'), 500);
+            els.gameover.classList.add('hidden');
+            els.hud.classList.remove('hidden');
+            updateUI();
+
+            if (gameTimerInterval) clearInterval(gameTimerInterval);
+            gameTimerInterval = setInterval(() => {
+                state.timeLeft--;
+                updateUI();
+                if (state.timeLeft <= 0) endGame();
+            }, 1000);
+            resizeCanvas();
+        }
+
+        function endGame() {
+            state.isPlaying = false;
+            clearInterval(gameTimerInterval);
+            audioManager.playGameOver();
+            audioManager.speak("遊戲結束");
+            els.hud.classList.add('hidden');
+            els.gameover.classList.remove('hidden');
+            document.getElementById('final_score').innerText = state.score;
+        }
+
+        function resetGame() {
+            els.gameover.classList.add('hidden');
+            els.menu.classList.remove('hidden');
+            els.menu.style.opacity = '1';
+        }
+
+        function spawnBubble() {
+            let content = {};
+            const colors = ['#ec4899', '#8b5cf6', '#3b82f6', '#10b981', '#f59e0b', '#f43f5e'];
+            const color = colors[Math.floor(Math.random() * colors.length)];
+            
+            if (config.contentType === 'number') {
+                let txt = "0";
+                if (config.numberRange === '99') {
+                    const a = Math.floor(Math.random() * 9) + 1;
+                    const b = Math.floor(Math.random() * 9) + 1;
+                    txt = `${a}x${b}`;
+                    content = { type: 'text', value: txt, speak: (a*b).toString() };
+                } else {
+                    const [min, max] = config.numberRange.split('-').map(Number);
+                    const num = Math.floor(Math.random() * (max - min + 1)) + min;
+                    content = { type: 'text', value: num.toString(), speak: num.toString() };
+                }
+            } else if (config.contentType === 'text') {
+                const txt = config.customTexts[Math.floor(Math.random() * config.customTexts.length)];
+                content = { type: 'text', value: txt, speak: txt };
+            } else if (config.contentType === 'image') {
+                const imgData = config.customImages[Math.floor(Math.random() * config.customImages.length)];
+                content = { type: 'image', value: imgData.img, speak: imgData.name };
+            }
+
+            const radius = config.contentType === 'image' ? 60 : (45 + Math.random() * 25);
+            const x = Math.random() * (els.canvas.width - radius * 2) + radius;
+            
+            state.bubbles.push({
+                x: x, y: -100, radius: radius, content: content, color: color,
+                speed: state.dropSpeedBase + Math.random(), wobbleOffset: Math.random() * 100, scale: 0
+            });
+        }
+
+        function popBubble(b, index) {
+            state.bubbles.splice(index, 1);
+            state.score += 10;
+            updateUI();
+            audioManager.playPop();
+            
+            // 觸擊時朗讀
+            audioManager.speak(b.content.speak);
+            
+            for(let k=0; k<12; k++) state.particles.push(new Particle(b.x, b.y, b.color));
+        }
+
+        function updateAndDrawBubbles() {
+            for (let i = state.bubbles.length - 1; i >= 0; i--) {
+                const b = state.bubbles[i];
+                b.y += b.speed;
+                b.x += Math.sin((b.y + b.wobbleOffset) * 0.02) * 1.5;
+                if (b.scale < 1) b.scale += 0.1;
+
+                if (b.y > els.canvas.height + 100) { state.bubbles.splice(i, 1); continue; }
+
+                ctx.save();
+                ctx.translate(b.x, b.y);
+                ctx.scale(b.scale, b.scale);
+                ctx.shadowBlur = 20; ctx.shadowColor = b.color;
+                
+                ctx.beginPath(); ctx.arc(0, 0, b.radius, 0, Math.PI * 2);
+                ctx.fillStyle = 'rgba(20, 20, 30, 0.8)'; ctx.fill();
+                ctx.lineWidth = 3; ctx.strokeStyle = b.color; ctx.stroke();
+
+                ctx.shadowBlur = 0;
+                if (b.content.type === 'image') {
+                    ctx.save(); ctx.beginPath(); ctx.arc(0, 0, b.radius - 5, 0, Math.PI*2); ctx.clip();
+                    const img = b.content.value;
+                    const ratio = Math.max((b.radius*2)/img.width, (b.radius*2)/img.height);
+                    ctx.drawImage(img, -img.width*ratio/2, -img.height*ratio/2, img.width*ratio, img.height*ratio);
+                    ctx.restore();
+                } else {
+                    ctx.fillStyle = '#ffffff'; ctx.font = `900 ${b.radius * 0.7}px "Varela Round"`;
+                    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+                    ctx.fillText(b.content.value, 0, 5);
+                }
+                ctx.restore();
+            }
+        }
+
+        function updateAndDrawParticles() {
+            for (let i = state.particles.length - 1; i >= 0; i--) {
+                const p = state.particles[i]; p.update(); p.draw(ctx);
+                if (p.life <= 0) state.particles.splice(i, 1);
+            }
+        }
+
+        function drawGrid() {
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.05)'; ctx.lineWidth = 1;
+            const gridSize = 100;
+            const timeOffset = (Date.now() / 50) % gridSize;
+            for (let x = 0; x < els.canvas.width; x += gridSize) {
+                ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, els.canvas.height); ctx.stroke();
+            }
+            for (let y = timeOffset; y < els.canvas.height; y += gridSize) {
+                ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(els.canvas.width, y); ctx.stroke();
+            }
+        }
+
+        // --- 滑鼠/觸控 ---
+        const mouseCursor = { x: 0, y: 0, active: false };
+        let inputTimeout;
+        function handleInput(x, y) {
+            mouseCursor.x = x; mouseCursor.y = y; mouseCursor.active = true;
+            clearTimeout(inputTimeout);
+            inputTimeout = setTimeout(() => { mouseCursor.active = false; }, 2000);
+        }
+        window.addEventListener('mousemove', e => handleInput(e.clientX, e.clientY));
+        window.addEventListener('mousedown', e => { handleInput(e.clientX, e.clientY); checkCollision({x: e.clientX, y: e.clientY, type: 'mouse'}); });
+        window.addEventListener('touchstart', e => {
+            e.preventDefault();
+            for(let i=0; i<e.touches.length; i++) {
+                handleInput(e.touches[i].clientX, e.touches[i].clientY);
+                checkCollision({x: e.touches[i].clientX, y: e.touches[i].clientY, type: 'mouse'});
+            }
+        }, {passive: false});
+        window.addEventListener('touchmove', e => {
+            e.preventDefault(); if(e.touches.length > 0) handleInput(e.touches[0].clientX, e.touches[0].clientY);
+        }, {passive: false});
+
+        // --- UI & Helpers ---
+        function updateUI() {
+            els.score.innerText = state.score;
+            const m = Math.floor(state.timeLeft / 60).toString().padStart(2, '0');
+            const s = (state.timeLeft % 60).toString().padStart(2, '0');
+            els.timer.innerText = `${m}:${s}`;
+        }
+        function resizeCanvas() { els.canvas.width = window.innerWidth; els.canvas.height = window.innerHeight; }
+        window.addEventListener('resize', resizeCanvas);
+
+        // UI 互動設定
+        function setInteraction(mode) {
+            config.interactionMode = mode;
+            document.querySelectorAll('.btn-interaction').forEach(btn => {
+                const isSelected = btn.getAttribute('data-val') === mode;
+                if (isSelected) {
+                    btn.className = 'btn-interaction bg-green-600 text-white rounded py-2 text-xs transition shadow-[0_0_10px_rgba(34,197,94,0.5)]';
+                } else {
+                    btn.className = 'btn-interaction bg-slate-700 hover:bg-slate-600 rounded py-2 text-xs transition';
+                }
+            });
+        }
+
+        function setSetting(type, value) {
+            config[type] = value;
+            const btnClass = `btn-${type}`;
+            document.querySelectorAll(`.${btnClass}`).forEach(btn => {
+                const isSelected = btn.getAttribute('data-val') == value;
+                if(isSelected) {
+                    if(type === 'time') btn.className = `${btnClass} bg-blue-600 text-white rounded py-2 text-xs transition shadow-[0_0_10px_rgba(37,99,235,0.5)]`;
+                    if(type === 'speed') btn.className = `${btnClass} bg-purple-600 text-white rounded py-2 text-xs transition shadow-[0_0_10px_rgba(147,51,234,0.5)]`;
+                } else {
+                    btn.className = `${btnClass} bg-slate-700 hover:bg-slate-600 rounded py-2 text-xs transition`;
+                }
+            });
+        }
+        
+        function setContentType(type) {
+            config.contentType = type;
+            ['number', 'text', 'image'].forEach(t => {
+                const tab = document.getElementById(`tab_${t}`);
+                const panel = document.getElementById(`panel_${t}`);
+                if (t === type) {
+                    tab.classList.replace('text-gray-400', 'text-white');
+                    tab.classList.replace('hover:text-white', 'bg-pink-600');
+                    tab.classList.add('shadow');
+                    panel.classList.remove('hidden');
+                } else {
+                    tab.classList.replace('text-white', 'text-gray-400');
+                    tab.classList.replace('bg-pink-600', 'hover:text-white');
+                    tab.classList.remove('shadow');
+                    panel.classList.add('hidden');
+                }
+            });
+        }
+
+        function prepareContent() {
+            if (config.contentType === 'text') {
+                const raw = document.getElementById('custom_text_input').value;
+                const list = raw.split(/[,，\n]/).map(s => s.trim()).filter(s => s.length > 0);
+                if (list.length === 0) { alert("請輸入至少一個文字！"); return false; }
+                config.customTexts = list.map(s => s.substring(0, 10));
+            } else if (config.contentType === 'image') {
+                if (config.customImages.length === 0) { alert("請至少上傳一張圖片！"); return false; }
+            }
+            config.numberRange = document.getElementById('number_range').value;
+            return true;
+        }
+
+        function handleImageUpload(input) {
+            const files = input.files;
+            config.customImages = [];
+            if (files.length > 0) {
+                Array.from(files).forEach(file => {
+                    const img = new Image();
+                    img.src = URL.createObjectURL(file);
+                    img.onload = () => config.customImages.push({ img, name: file.name.split('.')[0] });
+                });
+                els.fileCount.innerText = `已選擇 ${files.length} 張圖片`;
+                els.fileCount.classList.add('text-green-400');
+            }
+        }
+        resizeCanvas();
+    </script>
+</body>
+</html>
